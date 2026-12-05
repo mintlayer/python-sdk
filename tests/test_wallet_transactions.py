@@ -112,8 +112,14 @@ def test_address_send_selected_utxos_outpoint_shape(rpc_server) -> None:
 
 
 def test_token_send(rpc_server) -> None:
+    # A fee amount must carry its atoms key: an empty {} payload would decode
+    # to the zero amount and hide the real fee (see Amount.from_json).
     srv = rpc_server(
-        result={"tx_id": "aabbccdd", "fees": {"coins": {}, "tokens": {}}, "broadcasted": True}
+        result={
+            "tx_id": "aabbccdd",
+            "fees": {"coins": {"atoms": "0"}, "tokens": {}},
+            "broadcasted": True,
+        }
     )
     client = Client(srv.url)
     got = client.token_send(

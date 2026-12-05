@@ -292,10 +292,13 @@ def test_show_receive_addresses(rpc_server) -> None:
     client.close()
 
 
-def test_show_receive_addresses_null_result_returns_empty(rpc_server) -> None:
+def test_show_receive_addresses_null_result_raises(rpc_server) -> None:
+    """A null list result is a protocol violation, not an empty list:
+    returning [] would misread a broken response as "no addresses"."""
     srv = rpc_server(result=None)
     client = Client(srv.url)
-    assert client.show_receive_addresses(0) == []
+    with pytest.raises(JSONRPCError, match="address_show: expected list result, got null"):
+        client.show_receive_addresses(0)
     client.close()
 
 

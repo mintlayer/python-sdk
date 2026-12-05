@@ -60,7 +60,9 @@ def test_rpc_error(rpc_server) -> None:
     err = excinfo.value
     assert err.code == -32601
     assert err.message == "method not found"
-    assert str(err) == "RPC error -32601: method not found"
+    # The rendered text embeds the message through the shared repr-capping
+    # helper (repr keeps the daemon message's boundaries visible).
+    assert str(err) == "RPC error -32601: 'method not found'"
     client.close()
 
 

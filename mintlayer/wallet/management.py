@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from mintlayer._util import _short_repr
+
 from .._jsonrpc import JSONRPCError
 from ._core import _WalletCore
 from .types import (
@@ -19,8 +21,7 @@ from .types import (
 class ManagementMixin(_WalletCore):
     def create_wallet(self, params: CreateWalletParams) -> CreateWalletResult:
         """Create a new wallet file (optionally returning a generated mnemonic)."""
-        data = self._call("wallet_create", params.to_json())
-        return CreateWalletResult.from_json(data or {})
+        return self._call_model("wallet_create", params.to_json(), CreateWalletResult)
 
     def recover_wallet(self, params: RecoverWalletParams) -> None:
         """Recover a wallet from an existing mnemonic."""
@@ -68,33 +69,47 @@ class ManagementMixin(_WalletCore):
 
     def get_balance(self, account: int) -> Balance:
         """Return the confirmed balance of an account."""
-        data = self._call(
+        # A null result would decode to a zero balance and silently misreport
+        # account funds; the daemon must send the balance object.
+        return self._call_model(
             "account_balance",
             {"account": account, "utxo_states": ["Confirmed"], "with_locked": None},
+            Balance,
         )
-        return Balance.from_json(data or {})
 
     def new_address(self, account: int) -> str:
         """Derive a new receiving address for the account."""
         data = self._call("address_new", {"account": account})
-        if not data:
-            raise JSONRPCError("address_new: expected object result, got null")
-        return str(data["address"])
+        if not isinstance(data, dict):
+            raise JSONRPCError(f"address_new: expected object result, got {_short_repr(data)}")
+        address = data.get("address")
+        if not isinstance(address, str) or not address:
+            # A null/empty address cannot be laundered into the string
+            # "None": the daemon must send the derived address itself.
+            raise JSONRPCError(f"address_new: invalid address: {_short_repr(address)}")
+        return address
 
     def show_receive_addresses(self, account: int) -> list[AddressWithUsage]:
         """Return the account's receive addresses with usage info."""
-        data = self._call(
+        return self._call_model_list(
             "address_show",
             {"account": account, "include_change_addresses": False},
+            AddressWithUsage,
         )
-        return [AddressWithUsage.from_json(a) for a in data or []]
 
     def reveal_public_key(self, account: int, address: str) -> str:
         """Reveal the hex public key backing an address."""
         data = self._call("address_reveal_public_key", {"account": account, "address": address})
-        if not data:
-            raise JSONRPCError("address_reveal_public_key: expected object result, got null")
-        return str(data["public_key_hex"])
+        if not isinstance(data, dict):
+            raise JSONRPCError(
+                f"address_reveal_public_key: expected object result, got {_short_repr(data)}"
+            )
+        public_key_hex = data.get("public_key_hex")
+        if not isinstance(public_key_hex, str) or not public_key_hex:
+            raise JSONRPCError(
+                f"address_reveal_public_key: invalid public_key_hex: {_short_repr(public_key_hex)}"
+            )
+        return public_key_hex
 
     def encrypt_private_keys(self, password: str) -> None:
         """Encrypt the wallet's private keys with a password."""

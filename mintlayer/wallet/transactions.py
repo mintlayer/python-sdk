@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from mintlayer._jsonrpc import JSONRPCError
+from mintlayer._util import _short_repr
+
 from ._core import _WalletCore
 from .types import (
     ComposedTx,
@@ -71,16 +74,27 @@ class TransactionsMixin(_WalletCore):
         self, account: int, address: str | None, limit: int
     ) -> list[WalletTx]:
         """List account transactions; ``address=None`` filters to all addresses."""
-        data = self._call(
+        return self._call_model_list(
             "transaction_list_by_address",
             {"account": account, "address": address, "limit": limit},
+            WalletTx,
         )
-        return [WalletTx.from_json(t) for t in data or []]
 
     def list_pending_transactions(self, account: int) -> list[str]:
         """List the account's pending (unconfirmed) transaction IDs."""
         data = self._call("transaction_list_pending", {"account": account})
-        return [str(t) for t in data or []]
+        if not isinstance(data, list):
+            raise JSONRPCError(
+                f"transaction_list_pending: expected list result, got {_short_repr(data)}"
+            )
+        for item in data:
+            if not isinstance(item, str) or not item:
+                # Entries must be non-empty transaction id strings; str()
+                # coercion would launder null/number entries into garbage ids.
+                raise JSONRPCError(
+                    f"transaction_list_pending: invalid transaction id {_short_repr(item)}"
+                )
+        return list(data)
 
     def get_transaction(self, account: int, tx_id: str) -> Any:
         """Return a wallet transaction as raw decoded JSON."""
