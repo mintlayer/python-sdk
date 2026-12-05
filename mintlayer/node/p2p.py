@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from ._core import _NodeCore
+from ._core import _decode_model, _NodeCore
 from .types import BannedPeer, PeerInfo, TrustPolicy
 from .types import policy_value as _policy_value
 
@@ -28,7 +28,10 @@ class P2PMixin(_NodeCore):
     def get_connected_peers(self) -> list[PeerInfo]:
         """Return info about connected peers."""
         data = self._call("p2p_get_connected_peers", {})
-        return [PeerInfo.from_json(item) for item in data or []]
+        return [
+            _decode_model("p2p_get_connected_peers", PeerInfo.from_json, item)
+            for item in data or []
+        ]
 
     def get_bind_addresses(self) -> list[str]:
         """Return the node's bind addresses."""
@@ -53,7 +56,7 @@ class P2PMixin(_NodeCore):
     def list_banned(self) -> list[BannedPeer]:
         """Return banned addresses with their ban expiry times."""
         data = self._call("p2p_list_banned", {})
-        return [BannedPeer.from_json(item) for item in data or []]
+        return [_decode_model("p2p_list_banned", BannedPeer.from_json, item) for item in data or []]
 
     def ban(self, address: str, duration: timedelta) -> None:
         """Ban an address for the given duration."""
@@ -65,7 +68,7 @@ class P2PMixin(_NodeCore):
 
     def p2p_submit_transaction(self, tx_hex: str, trust_policy: TrustPolicy | str) -> None:
         """Submit a transaction to the mempool AND broadcast it via P2P."""
-        self._call_ignore(
+        self._call_submission(
             "p2p_submit_transaction",
             {"tx": tx_hex, "options": {"trust_policy": _policy_value(trust_policy)}},
         )

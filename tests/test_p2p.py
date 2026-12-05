@@ -9,7 +9,7 @@ from datetime import timedelta
 
 import pytest
 
-from mintlayer.node import BannedPeer, Client, PeerInfo, TrustPolicy
+from mintlayer.node import BannedPeer, Client, JSONRPCError, PeerInfo, TrustPolicy
 from mintlayer.node.p2p import _duration_to_wire
 
 _LIST_BANNED_WIRE = '[["1.2.3.4",{"time":[1700000000,0]}]]'
@@ -58,6 +58,49 @@ def test_get_connected_peers(rpc_server) -> None:
     client.close()
 
 
+def test_get_connected_peers_non_int_ban_score_raises(rpc_server) -> None:
+    """A dict ban_score is a protocol violation, not a silently stored blob:
+    the score feeds peer-reputation arithmetic and must be an integer."""
+    payload = [
+        {
+            "peer_id": 42,
+            "address": "1.2.3.4:3031",
+            "peer_role": "OutboundFullRelay",
+            "ban_score": {"score": 1},
+            "user_agent": "mintlayer-node/1.3.0",
+            "software_version": "1.3.0",
+        }
+    ]
+    srv = rpc_server(result=payload)
+    client = Client(srv.url)
+    with pytest.raises(
+        JSONRPCError, match="p2p_get_connected_peers: malformed result.*invalid ban_score"
+    ):
+        client.get_connected_peers()
+    client.close()
+
+
+def test_get_connected_peers_non_int_peer_id_raises(rpc_server) -> None:
+    """A string peer_id is rejected instead of being stored as garbage."""
+    payload = [
+        {
+            "peer_id": "42",
+            "address": "1.2.3.4:3031",
+            "peer_role": "OutboundFullRelay",
+            "ban_score": 0,
+            "user_agent": "mintlayer-node/1.3.0",
+            "software_version": "1.3.0",
+        }
+    ]
+    srv = rpc_server(result=payload)
+    client = Client(srv.url)
+    with pytest.raises(
+        JSONRPCError, match="p2p_get_connected_peers: malformed result.*invalid peer_id"
+    ):
+        client.get_connected_peers()
+    client.close()
+
+
 def test_list_banned(rpc_server) -> None:
     """Wire format: [["addr", {"time": [secs, nanos]}], ...] (raw JSON result)."""
     srv = rpc_server(raw=_LIST_BANNED_WIRE)
@@ -68,6 +111,26 @@ def test_list_banned(rpc_server) -> None:
     assert banned[0].ban_time == (1700000000, 0)
     assert banned[0].ban_time[0] == 1700000000
     assert srv.capture.method == "p2p_list_banned"
+    client.close()
+
+
+def test_list_banned_garbage_entry_raises(rpc_server) -> None:
+    """A ["addr", "payload"] entry (string where the time object belongs)
+    surfaces as the JSONRPCError contract, not a raw TypeError."""
+    srv = rpc_server(raw='[["1.2.3.4","notanobject"]]')
+    client = Client(srv.url)
+    with pytest.raises(JSONRPCError, match="p2p_list_banned: malformed result"):
+        client.list_banned()
+    client.close()
+
+
+def test_list_banned_non_int_expiry_raises(rpc_server) -> None:
+    """A float/string element in the [seconds, nanoseconds] expiry pair is
+    rejected instead of corrupting the ban expiry arithmetic."""
+    srv = rpc_server(raw='[["1.2.3.4",{"time":[1700000000.5,0]}]]')
+    client = Client(srv.url)
+    with pytest.raises(JSONRPCError, match="p2p_list_banned: malformed result.*invalid ban_time"):
+        client.list_banned()
     client.close()
 
 
@@ -126,4 +189,33 @@ def test_p2p_submit_transaction(rpc_server) -> None:
         "tx": "cafebabe",
         "options": {"trust_policy": "Untrusted"},
     }
+    client.close()
+
+
+def test_p2p_submit_transaction_id_result_accepted(rpc_server) -> None:
+    """The daemon's tx-id string answer satisfies the submission contract."""
+    srv = rpc_server(result="submitted01")
+    client = Client(srv.url)
+    assert client.p2p_submit_transaction("cafebabe", TrustPolicy.UNTRUSTED) is None
+    client.close()
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        pytest.param({"tx_id": "submitted01"}, id="dict"),
+        pytest.param(["submitted01"], id="list"),
+        pytest.param(5, id="number"),
+        pytest.param(True, id="bool"),
+        pytest.param("", id="empty-string"),
+    ],
+)
+def test_p2p_submit_transaction_garbage_result_raises(rpc_server, result: object) -> None:
+    """A p2p submission must answer the tx id string, or JSON null (the
+    success shape pinned by the fixtures above); a dict/list/number payload
+    cannot name a transaction and must fail loudly."""
+    srv = rpc_server(result=result)
+    client = Client(srv.url)
+    with pytest.raises(JSONRPCError, match="p2p_submit_transaction: submission rejected"):
+        client.p2p_submit_transaction("cafebabe", TrustPolicy.UNTRUSTED)
     client.close()

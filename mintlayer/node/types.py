@@ -9,8 +9,11 @@ tuple encodings decoded in ``from_json``.
 from __future__ import annotations
 
 import enum
+import re
 from dataclasses import dataclass
 from typing import Any
+
+from mintlayer._util import _short_repr
 
 
 class TrustPolicy(str, enum.Enum):
@@ -35,20 +38,45 @@ class Amount:
 
     @classmethod
     def from_json(cls, data: Any) -> Amount:
-        if not isinstance(data, dict) or not isinstance(data.get("atoms"), str):
-            # "atoms" must be a decimal string; a JSON number would silently
-            # corrupt round-trips (the wire contract is strings only).
-            raise ValueError(f"invalid amount payload: {data!r}")
-        return cls(atoms=data["atoms"])
+        # Atoms are an unsigned decimal atom count: a JSON number would
+        # silently corrupt round-trips (the wire contract is strings only),
+        # an empty or fractional/signed/whitespace string is not an atom
+        # count, and non-ASCII digits never appear on the wire. ``decimal``,
+        # when the daemon includes it, must be a non-empty string too.
+        if not isinstance(data, dict):
+            raise ValueError(f"invalid amount payload: {_short_repr(data)}")
+        atoms = data.get("atoms")
+        if not isinstance(atoms, str) or not _ASCII_DIGITS.fullmatch(atoms):
+            raise ValueError(f"invalid amount payload: {_short_repr(data)}")
+        decimal = data.get("decimal")
+        if decimal is not None and (not isinstance(decimal, str) or not decimal):
+            raise ValueError(f"invalid amount payload: {_short_repr(data)}")
+        return cls(atoms=atoms)
 
     def to_json(self) -> dict:
         return {"atoms": self.atoms}
 
 
+# Amount atoms and similar counters are ASCII decimal strings on the wire;
+# ``\d`` would also match non-ASCII Unicode digits.
+_ASCII_DIGITS = re.compile(r"[0-9]+")
+
+
 def _require_int(value: Any, field: str) -> int:
     """Reject bool/float/str where the daemon wire contract says integer."""
     if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"invalid {field}: {value!r}")
+        raise ValueError(f"invalid {field}: {_short_repr(value)}")
+    return value
+
+
+def _require_nonempty_str(data: dict, key: str, type_name: str) -> str:
+    """Required identifier fields (block/transaction ids, statuses) must be
+    non-empty strings: a JSON null would str()-launder to the garbage id
+    ``"None"``, and an empty string cannot name any on-chain object.
+    (Mirrors wallet/types.py:_require_nonempty_str.)"""
+    value = data.get(key)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{type_name}: invalid {key}: {_short_repr(value)}")
     return value
 
 
@@ -75,7 +103,7 @@ class ChainstateInfo:
     def from_json(cls, data: dict) -> ChainstateInfo:
         return cls(
             best_block_height=_require_int(data["best_block_height"], "best_block_height"),
-            best_block_id=data["best_block_id"],
+            best_block_id=_require_nonempty_str(data, "best_block_id", "ChainstateInfo"),
             best_block_timestamp=Timestamp.from_json(data["best_block_timestamp"]),
             median_time=Timestamp.from_json(data["median_time"]),
             is_initial_block_download=data["is_initial_block_download"],
@@ -199,7 +227,11 @@ class MempoolTx:
 
     @classmethod
     def from_json(cls, data: dict) -> MempoolTx:
-        return cls(id=data["id"], status=data["status"], transaction=data["transaction"])
+        return cls(
+            id=_require_nonempty_str(data, "id", "MempoolTx"),
+            status=_require_nonempty_str(data, "status", "MempoolTx"),
+            transaction=_require_nonempty_str(data, "transaction", "MempoolTx"),
+        )
 
 
 @dataclass(frozen=True)
@@ -223,7 +255,9 @@ class FeeRatePoint:
     @classmethod
     def from_json(cls, data: Any) -> FeeRatePoint:
         size, rate = data
-        return cls(size=size, rate=FeeRate.from_json(rate))
+        # A fractional or numeric-string size would corrupt fee-estimate
+        # arithmetic; the wire contract is a JSON integer.
+        return cls(size=_require_int(size, "size"), rate=FeeRate.from_json(rate))
 
 
 @dataclass(frozen=True)
@@ -241,17 +275,27 @@ class PeerInfo:
 
     @classmethod
     def from_json(cls, data: dict) -> PeerInfo:
+        ping_wait = data.get("ping_wait")
+        ping_last = data.get("ping_last")
+        ping_min = data.get("ping_min")
+        last_tip_block_time = data.get("last_tip_block_time")
         return cls(
-            peer_id=data["peer_id"],
+            peer_id=_require_int(data["peer_id"], "peer_id"),
             address=data["address"],
             peer_role=data["peer_role"],
-            ban_score=data["ban_score"],
+            # A non-integer ban score would silently corrupt the peer's
+            # reputation arithmetic; the wire contract is JSON integers.
+            ban_score=_require_int(data["ban_score"], "ban_score"),
             user_agent=data["user_agent"],
             software_version=data["software_version"],
-            ping_wait=data.get("ping_wait"),
-            ping_last=data.get("ping_last"),
-            ping_min=data.get("ping_min"),
-            last_tip_block_time=data.get("last_tip_block_time"),
+            ping_wait=None if ping_wait is None else _require_int(ping_wait, "ping_wait"),
+            ping_last=None if ping_last is None else _require_int(ping_last, "ping_last"),
+            ping_min=None if ping_min is None else _require_int(ping_min, "ping_min"),
+            last_tip_block_time=(
+                None
+                if last_tip_block_time is None
+                else _require_int(last_tip_block_time, "last_tip_block_time")
+            ),
         )
 
 
@@ -266,4 +310,9 @@ class BannedPeer:
     def from_json(cls, data: Any) -> BannedPeer:
         address, payload = data
         secs, nanos = payload["time"]
-        return cls(address=address, ban_time=(secs, nanos))
+        # The expiry pair is integers on the wire; a float or string element
+        # would corrupt the ban expiry arithmetic downstream.
+        return cls(
+            address=address,
+            ban_time=(_require_int(secs, "ban_time"), _require_int(nanos, "ban_time")),
+        )

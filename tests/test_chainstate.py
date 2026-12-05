@@ -56,13 +56,15 @@ def test_best_block_id(rpc_server) -> None:
 def test_best_block_id_null_result_raises(rpc_server) -> None:
     """A JSON null result for a non-optional str method raises JSONRPCError.
 
-    The null guard must raise a type error mentioning "expected string result"
-    rather than silently returning the string "None".
+    The null guard must raise a type error mentioning "expected non-empty
+    string result" rather than silently returning the string "None".
     """
     srv = rpc_server(result=None)
     client = Client(srv.url)
-    with pytest.raises(JSONRPCError, match="expected string result"):
+    with pytest.raises(JSONRPCError, match="expected non-empty string result") as excinfo:
         client.best_block_id()
+    # The null convention in messages is "null", never the Python "None".
+    assert "got null" in str(excinfo.value)
     client.close()
 
 
@@ -92,7 +94,21 @@ def test_block_id_at_height_non_string_result_raises(rpc_server) -> None:
     """
     srv = rpc_server(result=123456)
     client = Client(srv.url)
-    with pytest.raises(JSONRPCError, match="chainstate_block_id_at_height: expected string result"):
+    with pytest.raises(
+        JSONRPCError, match="chainstate_block_id_at_height: expected non-empty string result"
+    ):
+        client.block_id_at_height(7)
+    client.close()
+
+
+def test_block_id_at_height_empty_string_result_raises(rpc_server) -> None:
+    """An empty string cannot name a block; the optional-string decoder must
+    reject it just like any other garbage result."""
+    srv = rpc_server(result="")
+    client = Client(srv.url)
+    with pytest.raises(
+        JSONRPCError, match="chainstate_block_id_at_height: expected non-empty string result"
+    ):
         client.block_id_at_height(7)
     client.close()
 
@@ -190,6 +206,29 @@ def test_orders_info_by_currencies_none_filters(rpc_server) -> None:
     client.close()
 
 
+def test_orders_info_by_currencies_non_object_result_raises(rpc_server) -> None:
+    """A list result cannot decode as the order-id -> order-info mapping;
+    the outer shape is validated before any entry is decoded."""
+    srv = rpc_server(result=["order-a"])
+    client = Client(srv.url)
+    with pytest.raises(
+        JSONRPCError, match="chainstate_orders_info_by_currencies: expected object result"
+    ):
+        client.orders_info_by_currencies(None, None)
+    client.close()
+
+
+def test_orders_info_by_currencies_null_result_raises(rpc_server) -> None:
+    """A null result is a protocol violation, not an empty mapping."""
+    srv = rpc_server(result=None)
+    client = Client(srv.url)
+    with pytest.raises(
+        JSONRPCError, match="chainstate_orders_info_by_currencies: expected object result"
+    ):
+        client.orders_info_by_currencies(None, None)
+    client.close()
+
+
 def test_orders_info_by_currencies_with_filters(rpc_server) -> None:
     srv = rpc_server(result={"ord1": _order_payload(nonce=None)})
     client = Client(srv.url)
@@ -282,3 +321,73 @@ def test_amount_from_json_invalid_raises(payload: object) -> None:
     """
     with pytest.raises(ValueError, match="invalid amount payload"):
         Amount.from_json(payload)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "atoms",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("12.5", id="fractional"),
+        pytest.param("-5", id="negative"),
+        pytest.param(" 1", id="whitespace"),
+        pytest.param("１２", id="non-ascii-digits"),
+    ],
+)
+def test_amount_atoms_must_be_ascii_decimal_string(atoms: str) -> None:
+    """Atoms are unsigned ASCII decimal atom counts; a fractional/signed/blank
+    or non-ASCII-digit string is not an atom count (wallet parity)."""
+    with pytest.raises(ValueError, match="invalid amount payload"):
+        Amount.from_json({"atoms": atoms})
+
+
+def test_chainstate_info_empty_best_block_id_raises(rpc_server) -> None:
+    """An empty string cannot name a block; the identifier guard fires
+    through the decode wrapper as the JSONRPCError contract."""
+    payload = {
+        "best_block_height": 123456,
+        "best_block_id": "",
+        "best_block_timestamp": {"timestamp": 1700000000},
+        "median_time": {"timestamp": 1699999500},
+        "is_initial_block_download": False,
+    }
+    srv = rpc_server(result=payload)
+    client = Client(srv.url)
+    with pytest.raises(
+        JSONRPCError,
+        match="chainstate_info: malformed result.*ChainstateInfo: invalid best_block_id",
+    ):
+        client.chainstate_info()
+    client.close()
+
+
+# ── block submission result validation ───────────────────────────────────────
+
+
+def test_submit_block_id_result_accepted(rpc_server) -> None:
+    """The daemon's block-id string answer satisfies the submission contract."""
+    srv = rpc_server(result="block0102")
+    client = Client(srv.url)
+    assert client.submit_block("c0ffee") is None
+    assert srv.capture.method == "chainstate_submit_block"
+    client.close()
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        pytest.param({"id": "block0102"}, id="dict"),
+        pytest.param(["block0102"], id="list"),
+        pytest.param(7, id="number"),
+        pytest.param(True, id="bool"),
+        pytest.param("", id="empty-string"),
+    ],
+)
+def test_submit_block_garbage_result_raises(rpc_server, result: object) -> None:
+    """A block submission must answer the block id string (or JSON null on
+    routes that report no id); a dict/list/number payload cannot name a block
+    and must fail loudly instead of decoding to success."""
+    srv = rpc_server(result=result)
+    client = Client(srv.url)
+    with pytest.raises(JSONRPCError, match="submission rejected"):
+        client.submit_block("c0ffee")
+    client.close()

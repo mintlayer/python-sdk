@@ -31,7 +31,7 @@ class MempoolMixin(_NodeCore):
         Use ``TrustPolicy.UNTRUSTED`` (recommended) for full validation;
         ``TrustPolicy.TRUSTED`` skips some fee checks.
         """
-        self._call_ignore(
+        self._call_submission(
             "mempool_submit_transaction",
             {"tx": tx_hex, "options": {"trust_policy": _policy_value(trust_policy)}},
         )

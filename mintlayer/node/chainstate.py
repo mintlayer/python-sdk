@@ -7,6 +7,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from mintlayer._jsonrpc import JSONRPCError
+from mintlayer._util import _short_repr
+
 from ._core import _decode_model, _NodeCore
 from .types import Amount, ChainstateInfo, Currency, OrderInfo, Outpoint, TokenInfo
 
@@ -118,11 +121,19 @@ class ChainstateMixin(_NodeCore):
                 "give_currency": give.to_json() if give is not None else None,
             },
         )
+        if not isinstance(data, dict):
+            # The daemon must answer an order-id -> order-info mapping; a list
+            # or null result cannot be iterated as one and would corrupt every
+            # decoded entry downstream.
+            raise JSONRPCError(
+                f"chainstate_orders_info_by_currencies: expected object result, "
+                f"got {_short_repr(data)}"
+            )
         return {
             k: _decode_model("chainstate_orders_info_by_currencies", OrderInfo.from_json, v)
-            for k, v in (data or {}).items()
+            for k, v in data.items()
         }
 
     def submit_block(self, block_hex: str) -> None:
         """Submit a fully serialized block (hex)."""
-        self._call_ignore("chainstate_submit_block", {"block_hex": block_hex})
+        self._call_submission("chainstate_submit_block", {"block_hex": block_hex})
