@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, TypeVar
 
-from mintlayer._jsonrpc import BaseJSONRPCClient, JSONRPCError, RPCError
+from mintlayer._jsonrpc import BaseJSONRPCClient, JSONRPCError
+from mintlayer._util import _decode_model as _decode_model_shared
 from mintlayer._util import _short_repr
 
 _T = TypeVar("_T")
@@ -13,22 +14,10 @@ _T = TypeVar("_T")
 
 def _decode_model(method: str, factory: Callable[[Any], _T], data: Any) -> _T:
     """Run a ``from_json`` decoder, converting malformed payloads into the
-    documented JSONRPCError contract (mirrors node/_core.py::_decode_model).
+    documented JSONRPCError contract (shared with node/_core.py via
+    mintlayer._util).
     """
-    try:
-        return factory(data)
-    except (JSONRPCError, RPCError):
-        raise
-    except (
-        KeyError,
-        TypeError,
-        ValueError,
-        AttributeError,
-        IndexError,
-        RecursionError,
-        OverflowError,
-    ) as exc:
-        raise JSONRPCError(f"{method}: malformed result ({_short_repr(exc)})") from exc
+    return _decode_model_shared(method, factory, data, JSONRPCError)
 
 
 class _WalletCore(BaseJSONRPCClient):
@@ -45,7 +34,9 @@ class _WalletCore(BaseJSONRPCClient):
         if data is None:
             # A null result where the daemon contract says list is a protocol
             # violation, not an empty list: returning [] would misread a
-            # broken response as "nothing found".
+            # broken response as "nothing found". (Deliberately opposite to
+            # node._call_str_list, where the node daemon legitimately returns
+            # null for an empty result set — do not "fix" either to match.)
             raise JSONRPCError(f"{method}: expected list result, got null")
         if not isinstance(data, list):
             raise JSONRPCError(f"{method}: expected list result, got {_short_repr(data)}")

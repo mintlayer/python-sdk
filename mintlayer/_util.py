@@ -26,3 +26,33 @@ def _short_repr(value: Any, limit: int = 120) -> str:
     if len(text) > limit:
         text = text[:limit] + "...<truncated>"
     return text
+
+
+def _require_nonempty_str(data: dict, key: str, type_name: str) -> str:
+    """Required identifier fields (block/transaction/token/order ids,
+    statuses) must decode to non-empty strings: a JSON null would
+    str()-launder to the garbage id ``"None"``, and an empty string cannot
+    name any on-chain object."""
+    value = data.get(key)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{type_name}: invalid {key}: {_short_repr(value)}")
+    return value
+
+
+def _decode_model(method: str, factory: Any, data: Any, err_cls: Any) -> Any:
+    """Run a ``from_json`` decoder, converting malformed payloads into the
+    client's documented error contract. Shared by the node and wallet
+    clients, which raise the same exception tuple.
+    """
+    try:
+        return factory(data)
+    except (
+        KeyError,
+        TypeError,
+        ValueError,
+        AttributeError,
+        IndexError,
+        RecursionError,
+        OverflowError,
+    ) as exc:
+        raise err_cls(f"{method}: malformed result ({_short_repr(exc)})") from exc

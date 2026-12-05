@@ -86,7 +86,7 @@ class IndexerHTTP:
     def _decode(self, path: str, resp: requests.Response) -> Any:
         # Redirects are answered before the status>=400 branch: a 3xx would
         # otherwise fall through to the JSON decode of an empty redirect body.
-        if resp.is_redirect or 300 <= resp.status_code < 400:
+        if 300 <= resp.status_code < 400:
             # The indexer URL is configured deliberately; silently following a
             # 3xx would send queries (and the submitted transaction body) to
             # whatever host the Location header names.

@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from mintlayer._util import _short_repr
+from mintlayer._util import _require_nonempty_str, _short_repr
 
 
 def _require_int(value: Any, field: str) -> int:
@@ -36,16 +36,6 @@ def _require_bool(value: Any, field: str) -> bool:
     coerced ``False``."""
     if not isinstance(value, bool):
         raise ValueError(f"invalid {field}: {_short_repr(value)}")
-    return value
-
-
-def _require_nonempty_str(data: dict, key: str, type_name: str) -> str:
-    """Required string fields (transaction/block/token/order ids) must decode
-    to non-empty strings: a JSON null would str()-launder to the garbage id
-    ``"None"``, and an empty string cannot name any on-chain object."""
-    value = data.get(key)
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"{type_name}: invalid {key}: {_short_repr(value)}")
     return value
 
 
@@ -315,7 +305,10 @@ class WalletTx:
     def from_json(cls, data: dict) -> WalletTx:
         return cls(
             id=_require_nonempty_str(data, "id", "WalletTx"),
-            height=_require_int(data["height"], "height"),
+            # Pending (unconfirmed) transactions legitimately carry a null
+            # height; the Go SDK decodes it as 0 — mirror that instead of
+            # failing the whole listing.
+            height=0 if (raw := data.get("height")) is None else _require_int(raw, "height"),
             timestamp=Timestamp.from_json(data["timestamp"]),
         )
 
@@ -475,7 +468,10 @@ class BestBlock:
     @classmethod
     def from_json(cls, data: dict) -> BestBlock:
         return cls(
-            height=_require_int(data["height"], "height"),
+            # Pending (unconfirmed) transactions legitimately carry a null
+            # height; the Go SDK decodes it as 0 — mirror that instead of
+            # failing the whole listing.
+            height=0 if (raw := data.get("height")) is None else _require_int(raw, "height"),
             id=_require_nonempty_str(data, "id", "BestBlock"),
         )
 

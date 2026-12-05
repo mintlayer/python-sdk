@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, TypeVar
 
-from mintlayer._jsonrpc import BaseJSONRPCClient, JSONRPCError, RPCError
+from mintlayer._jsonrpc import BaseJSONRPCClient, JSONRPCError
+from mintlayer._util import _decode_model as _decode_model_shared
 from mintlayer._util import _short_repr
 
 from .types import Amount
@@ -15,22 +16,10 @@ _T = TypeVar("_T")
 
 def _decode_model(method: str, factory: Callable[[Any], _T], data: Any) -> _T:
     """Run a ``from_json`` decoder, converting malformed payloads to the
-    documented JSONRPCError contract (mirrors the indexer's _safe_from_json).
+    documented JSONRPCError contract (shared with wallet/_core.py via
+    mintlayer._util).
     """
-    try:
-        return factory(data)
-    except (JSONRPCError, RPCError):
-        raise
-    except (
-        KeyError,
-        TypeError,
-        ValueError,
-        AttributeError,
-        IndexError,
-        RecursionError,
-        OverflowError,
-    ) as exc:
-        raise JSONRPCError(f"{method}: malformed result ({_short_repr(exc)})") from exc
+    return _decode_model_shared(method, factory, data, JSONRPCError)
 
 
 class _NodeCore(BaseJSONRPCClient):
@@ -97,7 +86,9 @@ class _NodeCore(BaseJSONRPCClient):
         result = self._rpc.call(method, params)
         if result is None or (isinstance(result, str) and result):
             return
-        raise JSONRPCError(f"{method}: submission rejected: no result (got {_short_repr(result)})")
+        raise JSONRPCError(
+            f"{method}: submission rejected: unexpected result (got {_short_repr(result)})"
+        )
 
     def _call_opt_amount(self, method: str, params: Any) -> Amount | None:
         result = self._rpc.call(method, params)

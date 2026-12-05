@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from mintlayer._util import _short_repr
+from mintlayer._util import _require_nonempty_str, _short_repr
 
 
 class TrustPolicy(str, enum.Enum):
@@ -66,17 +66,6 @@ def _require_int(value: Any, field: str) -> int:
     """Reject bool/float/str where the daemon wire contract says integer."""
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"invalid {field}: {_short_repr(value)}")
-    return value
-
-
-def _require_nonempty_str(data: dict, key: str, type_name: str) -> str:
-    """Required identifier fields (block/transaction ids, statuses) must be
-    non-empty strings: a JSON null would str()-launder to the garbage id
-    ``"None"``, and an empty string cannot name any on-chain object.
-    (Mirrors wallet/types.py:_require_nonempty_str.)"""
-    value = data.get(key)
-    if not isinstance(value, str) or not value:
-        raise ValueError(f"{type_name}: invalid {key}: {_short_repr(value)}")
     return value
 
 
