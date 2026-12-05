@@ -14,8 +14,45 @@ Wire-fidelity notes (all verified against the Go structs):
 from __future__ import annotations
 
 import enum
+import re
 from dataclasses import dataclass, field
 from typing import Any
+
+from mintlayer._util import _short_repr
+
+
+def _require_int(value: Any, field: str) -> int:
+    """Reject bool/float/str where the daemon wire contract says integer
+    (mirrors node/types.py:_require_int): ``int()`` coercion would silently
+    truncate floats and accept numeric strings."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"invalid {field}: {_short_repr(value)}")
+    return value
+
+
+def _require_bool(value: Any, field: str) -> bool:
+    """Booleans decode only from JSON ``true``/``false``; the string
+    ``"false"`` or the numbers ``0``/``1`` is a protocol violation, never a
+    coerced ``False``."""
+    if not isinstance(value, bool):
+        raise ValueError(f"invalid {field}: {_short_repr(value)}")
+    return value
+
+
+def _require_nonempty_str(data: dict, key: str, type_name: str) -> str:
+    """Required string fields (transaction/block/token/order ids) must decode
+    to non-empty strings: a JSON null would str()-launder to the garbage id
+    ``"None"``, and an empty string cannot name any on-chain object."""
+    value = data.get(key)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{type_name}: invalid {key}: {_short_repr(value)}")
+    return value
+
+
+# Amount atoms are ASCII decimal strings on the wire; ``\d`` would also match
+# non-ASCII Unicode digits.
+_ASCII_DIGITS = re.compile(r"[0-9]+")
+
 
 __all__ = [
     "Amount",
@@ -99,8 +136,25 @@ class Amount:
         return out
 
     @classmethod
-    def from_json(cls, data: dict) -> Amount:
-        return cls(atoms=data.get("atoms", ""), decimal=data.get("decimal", ""))
+    def from_json(cls, data: Any) -> Amount:
+        # Exact node semantics (node/types.py Amount.from_json): the payload
+        # must be an object and ``atoms`` a non-empty ASCII decimal string. A
+        # JSON number would silently corrupt round-trips (the wire contract is
+        # strings only), a missing key must not decode to the zero amount, and
+        # a fractional/signed/whitespace string is not an atom count.
+        # ``decimal`` stays optional but must be a non-empty string when the
+        # daemon includes it.
+        if not isinstance(data, dict):
+            raise ValueError(f"invalid amount payload: {_short_repr(data)}")
+        atoms = data.get("atoms")
+        if not isinstance(atoms, str) or not _ASCII_DIGITS.fullmatch(atoms):
+            raise ValueError(f"invalid amount payload: {_short_repr(data)}")
+        decimal = data.get("decimal")
+        if decimal is None:
+            decimal = ""
+        elif not isinstance(decimal, str) or not decimal:
+            raise ValueError(f"invalid amount payload: {_short_repr(data)}")
+        return cls(atoms=atoms, decimal=decimal)
 
 
 @dataclass(frozen=True)
@@ -109,7 +163,7 @@ class Timestamp:
 
     @classmethod
     def from_json(cls, data: dict) -> Timestamp:
-        return cls(timestamp=int(data["timestamp"]))
+        return cls(timestamp=_require_int(data["timestamp"], "timestamp"))
 
 
 @dataclass(frozen=True)
@@ -152,7 +206,7 @@ class Outpoint:
     def from_json(cls, data: dict) -> Outpoint:
         return cls(
             source_id=OutpointSourceID.from_json(data["source_id"]),
-            index=data["index"],
+            index=_require_int(data["index"], "index"),
         )
 
 
@@ -164,7 +218,7 @@ class FeesBreakdown:
     @classmethod
     def from_json(cls, data: dict) -> FeesBreakdown:
         return cls(
-            coins=Amount.from_json(data.get("coins", {})),
+            coins=Amount.from_json(data["coins"]),
             tokens={k: Amount.from_json(v) for k, v in (data.get("tokens") or {}).items()},
         )
 
@@ -178,9 +232,9 @@ class SendResult:
     @classmethod
     def from_json(cls, data: dict) -> SendResult:
         return cls(
-            tx_id=data["tx_id"],
+            tx_id=_require_nonempty_str(data, "tx_id", "SendResult"),
             fees=FeesBreakdown.from_json(data["fees"]),
-            broadcasted=data["broadcasted"],
+            broadcasted=_require_bool(data["broadcasted"], "broadcasted"),
         )
 
 
@@ -190,7 +244,7 @@ class SubmitResult:
 
     @classmethod
     def from_json(cls, data: dict) -> SubmitResult:
-        return cls(tx_id=data["tx_id"])
+        return cls(tx_id=_require_nonempty_str(data, "tx_id", "SubmitResult"))
 
 
 @dataclass(frozen=True)
@@ -202,7 +256,10 @@ class ComposedTx:
 
     @classmethod
     def from_json(cls, data: dict) -> ComposedTx:
-        return cls(hex=data["hex"], fees=FeesBreakdown.from_json(data["fees"]))
+        return cls(
+            hex=_require_nonempty_str(data, "hex", "ComposedTx"),
+            fees=FeesBreakdown.from_json(data["fees"]),
+        )
 
 
 @dataclass(frozen=True)
@@ -212,7 +269,10 @@ class SignedTx:
 
     @classmethod
     def from_json(cls, data: dict) -> SignedTx:
-        return cls(hex=data["hex"], current_signatures=data.get("current_signatures"))
+        return cls(
+            hex=_require_nonempty_str(data, "hex", "SignedTx"),
+            current_signatures=data.get("current_signatures"),
+        )
 
 
 @dataclass(frozen=True)
@@ -222,7 +282,10 @@ class TxStats:
 
     @classmethod
     def from_json(cls, data: dict) -> TxStats:
-        return cls(num_inputs=data["num_inputs"], total_signatures=data["total_signatures"])
+        return cls(
+            num_inputs=_require_int(data["num_inputs"], "num_inputs"),
+            total_signatures=_require_int(data["total_signatures"], "total_signatures"),
+        )
 
 
 @dataclass(frozen=True)
@@ -232,9 +295,13 @@ class TxInspection:
 
     @classmethod
     def from_json(cls, data: dict) -> TxInspection:
+        # ``fees`` is omitempty on the wire: an explicit null means "absent".
+        # An empty object is not a valid fee breakdown, so the check must be
+        # ``is not None``, never truthiness.
+        fees = data.get("fees")
         return cls(
             stats=TxStats.from_json(data["stats"]),
-            fees=FeesBreakdown.from_json(data["fees"]) if data.get("fees") else None,
+            fees=FeesBreakdown.from_json(data["fees"]) if fees is not None else None,
         )
 
 
@@ -247,8 +314,8 @@ class WalletTx:
     @classmethod
     def from_json(cls, data: dict) -> WalletTx:
         return cls(
-            id=data["id"],
-            height=data["height"],
+            id=_require_nonempty_str(data, "id", "WalletTx"),
+            height=_require_int(data["height"], "height"),
             timestamp=Timestamp.from_json(data["timestamp"]),
         )
 
@@ -263,6 +330,20 @@ class MnemonicContent:
     def __repr__(self) -> str:  # pragma: no cover - trivial
         return "MnemonicContent(mnemonic='<redacted>')"
 
+    @classmethod
+    def from_json(cls, data: dict) -> MnemonicContent:
+        try:
+            decoded = cls(**data)
+        except TypeError as exc:
+            # Unexpected/missing keys in the daemon payload must not surface
+            # as a bare kwargs TypeError.
+            raise ValueError(f"MnemonicContent: malformed payload ({exc})") from exc
+        # The seed phrase is the wallet's root secret: an empty or
+        # whitespace-only string is a malformed payload, never a phrase.
+        if not isinstance(decoded.mnemonic, str) or not decoded.mnemonic.strip():
+            raise ValueError("MnemonicContent: invalid mnemonic (expected a non-empty string)")
+        return decoded
+
 
 @dataclass(frozen=True)
 class MnemonicResult:
@@ -271,19 +352,15 @@ class MnemonicResult:
 
     @classmethod
     def from_json(cls, data: dict) -> MnemonicResult:
+        seed_type = data.get("type")
+        if not isinstance(seed_type, str) or not seed_type:
+            raise ValueError(f"MnemonicResult: invalid type {_short_repr(seed_type)}")
         content = data.get("content")
         if content is not None and not isinstance(content, dict):
-            raise ValueError(f"MnemonicResult: invalid content {content!r}")
-        try:
-            # An empty dict is malformed too: the daemon claimed a mnemonic
-            # result without the required `mnemonic` key.
-            decoded = MnemonicContent(**content) if content is not None else None
-        except TypeError as exc:
-            # Unexpected/missing keys in the daemon payload must not surface
-            # as a bare kwargs TypeError.
-            raise ValueError(f"MnemonicContent: malformed payload ({exc})") from exc
+            raise ValueError(f"MnemonicResult: invalid content {_short_repr(content)}")
+        decoded = MnemonicContent.from_json(content) if content is not None else None
         return cls(
-            type=data["type"],
+            type=seed_type,
             content=decoded,
         )
 
@@ -295,7 +372,14 @@ class CreateWalletResult:
     @classmethod
     def from_json(cls, data: dict) -> CreateWalletResult:
         mnemonic = data.get("mnemonic")
-        return cls(mnemonic=MnemonicResult.from_json(mnemonic) if mnemonic else None)
+        if mnemonic is None:
+            return cls(mnemonic=None)
+        if not isinstance(mnemonic, dict):
+            # A non-object mnemonic payload cannot decode; coercing or
+            # dropping it would hide the seed phrase the caller must be
+            # shown exactly once.
+            raise ValueError("CreateWalletResult: invalid mnemonic (expected an object)")
+        return cls(mnemonic=MnemonicResult.from_json(mnemonic))
 
 
 @dataclass(frozen=True)
@@ -358,7 +442,7 @@ class WalletExtraInfo:
 
     @classmethod
     def from_json(cls, data: dict) -> WalletExtraInfo:
-        return cls(type=data["type"])
+        return cls(type=_require_nonempty_str(data, "type", "WalletExtraInfo"))
 
 
 @dataclass(frozen=True)
@@ -369,9 +453,16 @@ class WalletInfo:
 
     @classmethod
     def from_json(cls, data: dict) -> WalletInfo:
+        names = data.get("account_names")
+        if names is None:
+            # Go decodes a JSON null array into a nil slice; null/absent means
+            # no account names (matches the tokens-null→{} daemon quirk).
+            names = []
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise ValueError(f"WalletInfo: invalid account_names: {_short_repr(names)}")
         return cls(
-            wallet_id=data["wallet_id"],
-            account_names=data.get("account_names") or [],
+            wallet_id=_require_nonempty_str(data, "wallet_id", "WalletInfo"),
+            account_names=names,
             extra_info=WalletExtraInfo.from_json(data["extra_info"]),
         )
 
@@ -383,7 +474,10 @@ class BestBlock:
 
     @classmethod
     def from_json(cls, data: dict) -> BestBlock:
-        return cls(height=data["height"], id=data["id"])
+        return cls(
+            height=_require_int(data["height"], "height"),
+            id=_require_nonempty_str(data, "id", "BestBlock"),
+        )
 
 
 @dataclass(frozen=True)
@@ -393,7 +487,19 @@ class AccountInfo:
 
     @classmethod
     def from_json(cls, data: dict) -> AccountInfo:
-        return cls(account=data["account"], name=data["name"])
+        # ``name`` is optional on the wire: rename_account removes a name by
+        # sending JSON null, so an unnamed account must decode with name=""
+        # (null→absent mirrors Amount.from_json's decimal handling); only the
+        # type is checked, an empty string is a valid (un)set name.
+        name = data.get("name")
+        if name is None:
+            name = ""
+        elif not isinstance(name, str):
+            raise ValueError(f"AccountInfo: invalid name: {_short_repr(name)}")
+        return cls(
+            account=_require_int(data["account"], "account"),
+            name=name,
+        )
 
 
 @dataclass(frozen=True)
@@ -404,7 +510,7 @@ class Balance:
     @classmethod
     def from_json(cls, data: dict) -> Balance:
         return cls(
-            coins=Amount.from_json(data.get("coins", {})),
+            coins=Amount.from_json(data["coins"]),
             tokens={k: Amount.from_json(v) for k, v in (data.get("tokens") or {}).items()},
         )
 
@@ -418,8 +524,8 @@ class AddressWithUsage:
     @classmethod
     def from_json(cls, data: dict) -> AddressWithUsage:
         return cls(
-            address=data["address"],
-            used=data["used"],
+            address=_require_nonempty_str(data, "address", "AddressWithUsage"),
+            used=_require_bool(data["used"], "used"),
             coins=Amount.from_json(data["coins"]),
         )
 
@@ -432,7 +538,10 @@ class RevealPublicKeyResult:
     @classmethod
     def from_json(cls, data: dict) -> RevealPublicKeyResult:
         return cls(
-            public_key_hex=data["public_key_hex"], public_key_address=data["public_key_address"]
+            public_key_hex=_require_nonempty_str(data, "public_key_hex", "RevealPublicKeyResult"),
+            public_key_address=_require_nonempty_str(
+                data, "public_key_address", "RevealPublicKeyResult"
+            ),
         )
 
 
@@ -571,7 +680,7 @@ class OwnedPool:
     @classmethod
     def from_json(cls, data: dict) -> OwnedPool:
         return cls(
-            pool_id=data["pool_id"],
+            pool_id=_require_nonempty_str(data, "pool_id", "OwnedPool"),
             pledge=Amount.from_json(data["pledge"]),
             balance=Amount.from_json(data["balance"]),
             margin_ratio_per_thousand=data["margin_ratio_per_thousand"],
@@ -602,7 +711,10 @@ class CreateDelegationResult:
 
     @classmethod
     def from_json(cls, data: dict) -> CreateDelegationResult:
-        return cls(delegation_id=data["delegation_id"], tx_id=data["tx_id"])
+        return cls(
+            delegation_id=_require_nonempty_str(data, "delegation_id", "CreateDelegationResult"),
+            tx_id=_require_nonempty_str(data, "tx_id", "CreateDelegationResult"),
+        )
 
 
 @dataclass(frozen=True)
@@ -648,8 +760,8 @@ class DelegationInfo:
     @classmethod
     def from_json(cls, data: dict) -> DelegationInfo:
         return cls(
-            delegation_id=data["delegation_id"],
-            pool_id=data["pool_id"],
+            delegation_id=_require_nonempty_str(data, "delegation_id", "DelegationInfo"),
+            pool_id=_require_nonempty_str(data, "pool_id", "DelegationInfo"),
             balance=Amount.from_json(data["balance"]),
         )
 
@@ -712,7 +824,10 @@ class IssueTokenResult:
 
     @classmethod
     def from_json(cls, data: dict) -> IssueTokenResult:
-        return cls(token_id=data["token_id"], tx_id=data["tx_id"])
+        return cls(
+            token_id=_require_nonempty_str(data, "token_id", "IssueTokenResult"),
+            tx_id=_require_nonempty_str(data, "tx_id", "IssueTokenResult"),
+        )
 
 
 @dataclass(frozen=True)
@@ -913,9 +1028,9 @@ class OutputValue:
         if not kind:
             raise ValueError("wallet: output value requires a type")
         content = data.get("content") or {}
+        # Amount.from_json already rejects empty/missing atoms, so the decoded
+        # amount is always non-empty here.
         amount = Amount.from_json(content.get("amount") or {})
-        if not amount.atoms and not amount.decimal:
-            raise ValueError("wallet: output value requires an amount")
         if kind == "Coin":
             return cls(coin=True, token_id="", amount=amount)
         if kind == "Token":
@@ -923,7 +1038,7 @@ class OutputValue:
             if not token_id:
                 raise ValueError("wallet: token OutputValue requires TokenID")
             return cls(coin=False, token_id=token_id, amount=amount)
-        raise ValueError(f"wallet: unknown OutputValue type {kind!r}")
+        raise ValueError(f"wallet: unknown OutputValue type {_short_repr(kind)}")
 
 
 @dataclass(frozen=True)
@@ -964,7 +1079,7 @@ class OrderState:
         return cls(
             ask_balance=Amount.from_json(data["ask_balance"]),
             give_balance=Amount.from_json(data["give_balance"]),
-            is_frozen=data["is_frozen"],
+            is_frozen=_require_bool(data["is_frozen"], "is_frozen"),
             creation_timestamp=Timestamp.from_json(data["creation_timestamp"]),
         )
 
@@ -982,12 +1097,20 @@ class OwnOrder:
     def from_json(cls, data: dict) -> OwnOrder:
         existing = data.get("existing_order_data")
         return cls(
-            order_id=data["order_id"],
+            order_id=_require_nonempty_str(data, "order_id", "OwnOrder"),
             initially_asked=OutputValue.from_json(data["initially_asked"]),
             initially_given=OutputValue.from_json(data["initially_given"]),
-            existing_order_data=OrderState.from_json(existing) if existing else None,
-            is_marked_as_frozen_in_wallet=data["is_marked_as_frozen_in_wallet"],
-            is_marked_as_concluded_in_wallet=data["is_marked_as_concluded_in_wallet"],
+            # ``existing_order_data`` is a pointer on the wire: an explicit
+            # null means "absent". An empty object is not a valid order state,
+            # so the check must be ``is not None``, never truthiness.
+            existing_order_data=OrderState.from_json(existing) if existing is not None else None,
+            is_marked_as_frozen_in_wallet=_require_bool(
+                data["is_marked_as_frozen_in_wallet"], "is_marked_as_frozen_in_wallet"
+            ),
+            is_marked_as_concluded_in_wallet=_require_bool(
+                data["is_marked_as_concluded_in_wallet"],
+                "is_marked_as_concluded_in_wallet",
+            ),
         )
 
 
@@ -1003,12 +1126,12 @@ class ActiveOrder:
     @classmethod
     def from_json(cls, data: dict) -> ActiveOrder:
         return cls(
-            order_id=data["order_id"],
+            order_id=_require_nonempty_str(data, "order_id", "ActiveOrder"),
             initially_asked=OutputValue.from_json(data["initially_asked"]),
             initially_given=OutputValue.from_json(data["initially_given"]),
             ask_balance=Amount.from_json(data["ask_balance"]),
             give_balance=Amount.from_json(data["give_balance"]),
-            is_own=data["is_own"],
+            is_own=_require_bool(data["is_own"], "is_own"),
         )
 
 
@@ -1021,9 +1144,9 @@ class OrderCreated:
     @classmethod
     def from_json(cls, data: dict) -> OrderCreated:
         return cls(
-            order_id=data["order_id"],
-            tx_id=data["tx_id"],
-            broadcasted=data["broadcasted"],
+            order_id=_require_nonempty_str(data, "order_id", "OrderCreated"),
+            tx_id=_require_nonempty_str(data, "tx_id", "OrderCreated"),
+            broadcasted=_require_bool(data["broadcasted"], "broadcasted"),
         )
 
 

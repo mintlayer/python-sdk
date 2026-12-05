@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 from mintlayer.indexer import Amount, IndexerError, Transaction
-from mintlayer.indexer.types import BlockBody
+from mintlayer.indexer.types import BlockBody, Timestamp
 
 
 @pytest.mark.parametrize(
@@ -86,3 +86,33 @@ def test_amount_from_json_both_keys_present_still_decodes() -> None:
     assert Amount.from_json({"atoms": "100", "decimal": "0.000001"}) == Amount(
         atoms="100", decimal="0.000001"
     )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param(1700000000, 1700000000, id="bare-int"),
+        pytest.param("1700000000", 1700000000, id="numeric-string"),
+        pytest.param(0, 0, id="zero"),
+    ],
+)
+def test_timestamp_lenient_forms_still_decode(raw: object, expected: int) -> None:
+    """Unix seconds stay lenient about numbers-as-strings (parse_uint64)."""
+    assert Timestamp.from_json({"timestamp": raw}) == Timestamp(timestamp=expected)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param(1.9, id="float"),
+        pytest.param(True, id="bool"),
+        pytest.param(-1, id="negative"),
+        pytest.param(None, id="null"),
+        pytest.param([1700000000], id="list"),
+    ],
+)
+def test_timestamp_non_integer_raises_indexer_error(raw: object) -> None:
+    """int() coercion would truncate floats and launder garbage; the indexer
+    Timestamp now routes through parse_uint64 like every other counter."""
+    with pytest.raises(IndexerError):
+        Timestamp.from_json({"timestamp": raw})

@@ -11,6 +11,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
+from mintlayer._util import _short_repr
+
 from ._http import IndexerError
 from .number import parse_per_thousand, parse_uint64
 
@@ -67,7 +69,10 @@ class Timestamp:
 
     @classmethod
     def from_json(cls, data: dict) -> Timestamp:
-        return cls(timestamp=int(data["timestamp"]))
+        # Unix seconds must survive uint64 arithmetic; parse_uint64 rejects
+        # bools, floats, negatives and numeric garbage instead of int()
+        # coercing them (e.g. 1.9 truncating to 1).
+        return cls(timestamp=parse_uint64(data["timestamp"]))
 
 
 @dataclass(frozen=True)
@@ -506,8 +511,15 @@ def _safe_from_json(cls: type[_T]) -> classmethod:
             return original(cls_, data)
         except IndexerError:
             raise
-        except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
-            raise IndexerError(f"{cls_.__name__}: malformed payload ({exc!r})") from exc
+        except (
+            AttributeError,
+            KeyError,
+            TypeError,
+            ValueError,
+            OverflowError,
+            RecursionError,
+        ) as exc:
+            raise IndexerError(f"{cls_.__name__}: malformed payload ({_short_repr(exc)})") from exc
 
     return classmethod(from_json)
 
