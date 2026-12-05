@@ -18,6 +18,7 @@ from mintlayer.wallet import (
     CreateOrderParams,
     FillOrderParams,
     FreezeOrderParams,
+    JSONRPCError,
     ListOrdersParams,
     OrderCreated,
     OutputValue,
@@ -117,6 +118,21 @@ def test_output_value_without_amount_raises() -> None:
 def test_output_value_unknown_type_from_json_raises() -> None:
     with pytest.raises(ValueError, match="unknown OutputValue type"):
         OutputValue.from_json({"type": "NFT", "content": {"amount": {"atoms": "1"}}})
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"type": "Coin", "content": {"amount": {}}},
+        {"type": "Coin", "content": {}},
+        {"type": "Coin", "content": None},
+    ],
+    ids=["empty-amount", "missing-amount", "null-content"],
+)
+def test_output_value_malformed_amount_from_json_raises(payload: dict) -> None:
+    """Strict Amount decoding guarantees the decode path raises on hostile shapes."""
+    with pytest.raises(ValueError):
+        OutputValue.from_json(payload)
 
 
 @pytest.mark.parametrize(
@@ -296,10 +312,13 @@ def test_list_own_orders_decoding(rpc_server) -> None:
     client.close()
 
 
-def test_list_own_orders_null_result_returns_empty(rpc_server) -> None:
+def test_list_own_orders_null_result_raises(rpc_server) -> None:
+    """A null list result is a protocol violation, not an empty list:
+    returning [] would misread a broken response as "no orders"."""
     srv = rpc_server(result=None)
     client = Client(srv.url)
-    assert client.list_own_orders(0) == []
+    with pytest.raises(JSONRPCError, match="order_list_own: expected list result, got null"):
+        client.list_own_orders(0)
     client.close()
 
 

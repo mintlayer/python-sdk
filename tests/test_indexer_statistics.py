@@ -6,7 +6,9 @@ including the fee-rate query-parameter behaviour and bare-string decode.
 
 from __future__ import annotations
 
-from mintlayer.indexer import Client, CoinStats
+import pytest
+
+from mintlayer.indexer import Client, CoinStats, IndexerError
 
 _COIN_STATS = {
     "circulating_supply": {"atoms": "1000000000000000", "decimal": "10000000.0"},
@@ -72,4 +74,24 @@ def test_get_fee_rate_default_omits_param(rest_server) -> None:
     assert client.get_fee_rate() == "500"
     assert "in_top_x_mb" not in srv.capture.query
     assert srv.capture.query == ""
+    client.close()
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        pytest.param(None, id="null"),
+        pytest.param("", id="empty-string"),
+        pytest.param(1000, id="number"),
+        pytest.param({"rate": "1000"}, id="dict"),
+    ],
+)
+def test_get_fee_rate_invalid_result_raises(rest_server, result: object) -> None:
+    """A fee rate is a non-empty decimal string: JSON null is not an empty
+    rate, "" cannot stand in for one, and number/dict results must not be
+    str()-coerced into garbage."""
+    srv = rest_server(payload=result)
+    client = Client(srv.url)
+    with pytest.raises(IndexerError, match="get_fee_rate: expected fee rate string"):
+        client.get_fee_rate()
     client.close()

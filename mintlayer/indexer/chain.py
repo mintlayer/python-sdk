@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from ._http import IndexerHTTP, _seg
+from mintlayer._util import _short_repr
+
+from ._http import IndexerError, IndexerHTTP, _seg
 from .types import ChainTip, GenesisInfo
 
 
@@ -22,4 +24,13 @@ class ChainMixin(IndexerHTTP):
         normally raises HTTPError 404 for unknown heights).
         """
         result = self.get(f"/chain/{_seg(height)}")
-        return None if result is None else str(result)
+        if result is None:
+            return None
+        if not isinstance(result, str) or not result:
+            # A block id is a non-empty string; coercing a dict/list/number
+            # with str() would return garbage silently (the node client makes
+            # the same contract strict).
+            raise IndexerError(
+                f"get_block_id_at_height: expected block id string, got {_short_repr(result)}"
+            )
+        return result

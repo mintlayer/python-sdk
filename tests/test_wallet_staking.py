@@ -109,10 +109,13 @@ def test_list_owned_pools(rpc_server) -> None:
     client.close()
 
 
-def test_list_owned_pools_null_result_returns_empty(rpc_server) -> None:
+def test_list_owned_pools_null_result_raises(rpc_server) -> None:
+    """A null list result is a protocol violation, not an empty list:
+    returning [] would misread a broken response as "no pools"."""
     srv = rpc_server(result=None)
     client = Client(srv.url)
-    assert client.list_owned_pools(0) == []
+    with pytest.raises(JSONRPCError, match="staking_list_pools: expected list result, got null"):
+        client.list_owned_pools(0)
     client.close()
 
 

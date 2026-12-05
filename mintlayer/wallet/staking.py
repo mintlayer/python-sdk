@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from mintlayer._jsonrpc import JSONRPCError
+from mintlayer._util import _short_repr
 
-from ._core import _WalletCore
+from ._core import _decode_model, _WalletCore
 from .types import (
     Amount,
     CreateDelegationParams,
@@ -40,7 +41,17 @@ class StakingMixin(_WalletCore):
         consistency but NOT sent on the wire.
         """
         data = self._call("staking_pool_balance", {"pool_id": pool_id})
-        return Amount.from_json((data or {}).get("balance", {}))
+        if not isinstance(data, dict):
+            raise JSONRPCError(
+                f"staking_pool_balance: expected object result, got {_short_repr(data)}"
+            )
+        balance = data.get("balance")
+        if balance is None:
+            # A null/absent balance would decode to a zero amount and
+            # silently misreport pool funds; the daemon must send the
+            # amount object.
+            raise JSONRPCError("staking_pool_balance: expected balance object, got null")
+        return _decode_model("staking_pool_balance", Amount.from_json, balance)
 
     def start_staking(self, account: int) -> None:
         """Start staking with all of the account's pools."""
@@ -57,7 +68,7 @@ class StakingMixin(_WalletCore):
             return StakingStatus(result)
         except ValueError as exc:
             raise JSONRPCError(
-                f"staking_status: unexpected status {result!r} "
+                f"staking_status: unexpected status {_short_repr(result)} "
                 f"(expected one of {[m.value for m in StakingStatus]})"
             ) from exc
 

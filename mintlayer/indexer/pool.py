@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from mintlayer._util import _short_repr
+
 from ._http import IndexerError, IndexerHTTP, _seg
+from .number import parse_uint64
 from .types import Pool, PoolDelegation, PoolListOpts
 
 
@@ -30,13 +33,10 @@ class PoolMixin(IndexerHTTP):
             {"from": int(from_time.timestamp()), "to": int(to_time.timestamp())},
         )
         if not isinstance(data, dict) or "block_count" not in data:
-            raise IndexerError(f"get_pool_block_stats: unexpected response {data!r}")
-        try:
-            return int(data["block_count"])
-        except (TypeError, ValueError) as exc:
-            raise IndexerError(
-                f"get_pool_block_stats: invalid block_count {data['block_count']!r}"
-            ) from exc
+            raise IndexerError(f"get_pool_block_stats: unexpected response {_short_repr(data)}")
+        # Block counts are uint64 values; parse_uint64 rejects floats,
+        # negatives and numeric garbage that int() would coerce.
+        return parse_uint64(data["block_count"])
 
     def get_pool_delegations(self, pool_id: str) -> list[PoolDelegation]:
         """Return the delegations to a pool."""

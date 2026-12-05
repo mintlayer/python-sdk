@@ -148,3 +148,23 @@ def test_submit_transaction_malformed_payload_raises_indexer_error(
             client.submit_transaction("cafebabe")
     finally:
         client.close()
+
+
+@pytest.mark.parametrize(
+    "tx_id",
+    [
+        pytest.param(None, id="null"),
+        pytest.param(5, id="number"),
+        pytest.param({"id": "newtxid"}, id="dict"),
+        pytest.param("", id="empty-string"),
+    ],
+)
+def test_submit_transaction_invalid_tx_id_raises(rest_server, tx_id: object) -> None:
+    """The submission answer must name the submitted transaction (non-empty
+    string tx_id, mirroring the wallet SubmitResult contract); str()-coercing
+    null/dict/number would fabricate an id."""
+    srv = rest_server(payload={"tx_id": tx_id})
+    client = Client(srv.url)
+    with pytest.raises(IndexerError, match="submit_transaction: invalid tx_id"):
+        client.submit_transaction("cafebabe")
+    client.close()

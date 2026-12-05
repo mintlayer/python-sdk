@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from ._http import IndexerHTTP, _seg
+from mintlayer._util import _short_repr
+
+from ._http import IndexerError, IndexerHTTP, _seg
 from .types import CoinStats
 
 
@@ -22,4 +24,8 @@ class StatisticsMixin(IndexerHTTP):
         """
         query = {"in_top_x_mb": in_top_x_mb} if in_top_x_mb > 0 else None
         result = self.get("/feerate", query)
-        return "" if result is None else str(result)
+        if not isinstance(result, str) or not result:
+            # A fee rate is a decimal string; a JSON null is not an empty rate,
+            # and "" cannot stand in for one either.
+            raise IndexerError(f"get_fee_rate: expected fee rate string, got {_short_repr(result)}")
+        return result

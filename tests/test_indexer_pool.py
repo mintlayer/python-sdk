@@ -158,3 +158,32 @@ def test_get_pool_delegations(rest_server) -> None:
     assert delegations[0].creation_block_height == 10000
     assert srv.capture.path == "/api/v2/pool/mpool1abc/delegations"
     client.close()
+
+
+@pytest.mark.parametrize(
+    "block_count",
+    [
+        pytest.param(-1, id="negative"),
+        pytest.param(1.5, id="float"),
+        pytest.param(True, id="bool"),
+        pytest.param({"count": 1}, id="dict"),
+        pytest.param(None, id="null"),
+    ],
+)
+def test_get_pool_block_stats_invalid_block_count_raises(rest_server, block_count: object) -> None:
+    """Block counts go through parse_uint64: floats/bools/negatives/dicts are
+    codec failures, not int()-coerced counts."""
+    srv = rest_server(payload={"block_count": block_count})
+    client = Client(srv.url)
+    with pytest.raises(IndexerError):
+        client.get_pool_block_stats("mpool1abc", _FROM, _TO)
+    client.close()
+
+
+def test_get_pool_block_stats_numeric_string_accepted(rest_server) -> None:
+    """The indexer documents several fields as numbers-as-strings; a decimal
+    string block count keeps decoding through parse_uint64."""
+    srv = rest_server(payload={"block_count": "42"})
+    client = Client(srv.url)
+    assert client.get_pool_block_stats("mpool1abc", _FROM, _TO) == 42
+    client.close()
