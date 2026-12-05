@@ -32,9 +32,7 @@ def parse_uint64(data: Any) -> int:
             # Magnitude gate before any repr(): converting an int with
             # >=4301 digits to a string raises a bare ValueError on Python
             # >=3.11, which would escape through this error path itself.
-            raise IndexerError(
-                f"Uint64: value out of range ({data.bit_length()}-bit integer)"
-            )
+            raise IndexerError(f"Uint64: value out of range ({data.bit_length()}-bit integer)")
         if data < 0:
             raise IndexerError(f"Uint64: negative value {_short_repr(data)}")
         if data > _MAX_UINT64:
@@ -65,9 +63,7 @@ def parse_per_thousand(data: Any) -> float:
             # Magnitude gate before any repr()/float(): same int-to-str
             # digit limit as parse_uint64, and the conversion would raise
             # OverflowError anyway.
-            raise IndexerError(
-                f"PerThousand: value out of range ({data.bit_length()}-bit integer)"
-            )
+            raise IndexerError(f"PerThousand: value out of range ({data.bit_length()}-bit integer)")
         try:
             value = float(data)
         except OverflowError as exc:
