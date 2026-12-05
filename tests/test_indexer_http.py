@@ -72,7 +72,24 @@ def test_http_error_500(rest_server) -> None:
     err = excinfo.value
     assert err.status_code == 500
     assert err.body == "internal error"
-    assert str(err) == "HTTP 500: internal error"
+    # The rendered text embeds the body through the shared repr-capping
+    # helper (repr keeps the body's boundaries visible); the raw body stays
+    # available on the attribute.
+    assert str(err) == "HTTP 500: 'internal error'"
+    client.close()
+
+
+def test_http_error_huge_body_is_capped(rest_server) -> None:
+    """A hostile multi-kilobyte error page must not flood the rendered
+    error; the raw body stays available on the attribute."""
+    huge = "boom: " + "x" * 5000
+    srv = rest_server(raw=huge, status=503)
+    client = Client(srv.url)
+    with pytest.raises(HTTPError) as excinfo:
+        client.get_tip()
+    assert excinfo.value.body == huge
+    assert len(str(excinfo.value)) < 300
+    assert "...<truncated>" in str(excinfo.value)
     client.close()
 
 
@@ -103,4 +120,46 @@ def test_invalid_json_raises_indexer_error(rest_server) -> None:
     client = Client(srv.url)
     with pytest.raises(IndexerError, match="decode response"):
         client.get_tip()
+    client.close()
+
+
+# ── hostile transport responses (decode barriers, redirect rejection) ────────
+
+
+def test_deeply_nested_json_body_raises_indexer_error(rest_server) -> None:
+    """A pathological (deeply nested) JSON body raises the documented
+    IndexerError contract, never a raw RecursionError from the decoder."""
+    deep_body = "[" * 100_000 + "]" * 100_000
+    srv = rest_server(raw=deep_body)
+    client = Client(srv.url)
+    with pytest.raises(IndexerError, match="decode response") as excinfo:
+        client.get_tip()
+    # The decoder's RecursionError is chained as the cause, not let loose.
+    assert isinstance(excinfo.value.__cause__, RecursionError)
+    client.close()
+
+
+def test_get_redirect_rejected_not_followed(rest_server, redirect_server) -> None:
+    """A 3xx answer to a query is a hard error; the request is never re-sent
+    to the Location target (queries must stay on the configured indexer)."""
+    target = rest_server(payload={"block_height": 1, "block_id": "x"})
+    srv = redirect_server(status=307, location=f"{target.url}/api/v2/chain/tip")
+    client = Client(srv.url)
+    with pytest.raises(IndexerError, match="http redirect rejected: 307"):
+        client.get_tip()
+    assert srv.capture.request_count == 1
+    assert target.capture.request_count == 0
+    client.close()
+
+
+def test_post_text_redirect_rejected_not_followed(rest_server, redirect_server) -> None:
+    """The transaction submission POST must not be replayed to whatever host
+    the Location header names."""
+    target = rest_server(payload="submitted01")
+    srv = redirect_server(status=307, location=f"{target.url}/api/v2/transaction")
+    client = Client(srv.url)
+    with pytest.raises(IndexerError, match="http redirect rejected: 307"):
+        client.submit_transaction("cafebabe")
+    assert srv.capture.request_count == 1
+    assert target.capture.request_count == 0
     client.close()

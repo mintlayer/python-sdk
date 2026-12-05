@@ -11,9 +11,36 @@ import json
 import pytest
 
 from mintlayer._jsonrpc import JSONRPCClient, JSONRPCError
+from mintlayer._util import _short_repr
 from mintlayer.node import Client, RPCError
 
 _DUMMY_ENDPOINT = "http://127.0.0.1:3030"
+
+
+class TestShortRepr:
+    """The shared repr-capping helper used in every client error message."""
+
+    def test_null_renders_as_json_null(self) -> None:
+        """The one null convention across all client messages: ``null``."""
+        assert _short_repr(None) == "null"
+
+    def test_repr_keeps_types_visible(self) -> None:
+        assert _short_repr("") == "''"
+        assert _short_repr("abc") == "'abc'"
+        assert _short_repr(5) == "5"
+        assert _short_repr({"a": 1}) == "{'a': 1}"
+
+    def test_long_rendering_is_capped(self) -> None:
+        rendered = _short_repr("x" * 500)
+        assert len(rendered) < 200
+        assert rendered.startswith("'xxx")
+        assert rendered.endswith("...<truncated>")
+
+    def test_default_limit_is_about_120_chars(self) -> None:
+        # The cap applies to the rendered repr: 120 chars (incl. quotes) pass
+        # through unchanged, anything longer is cut.
+        assert _short_repr("x" * 118) == repr("x" * 118)
+        assert "<truncated>" in _short_repr("x" * 119)
 
 
 class TestClientConstruction:
@@ -58,7 +85,34 @@ def test_rpc_error(rpc_server) -> None:
     err = excinfo.value
     assert err.code == -32601
     assert err.message == "method not found"
-    assert str(err) == "RPC error -32601: method not found"
+    # The rendered text embeds the message through the shared repr-capping
+    # helper (repr keeps the daemon message's boundaries visible).
+    assert str(err) == "RPC error -32601: 'method not found'"
+    client.close()
+
+
+def test_rpc_error_huge_message_is_capped(rpc_server) -> None:
+    """A hostile multi-kilobyte daemon message must not flood the rendered
+    error; the verbatim message stays available on the attribute."""
+    huge = "boom: " + "x" * 5000
+    srv = rpc_server(error=(-32000, huge))
+    client = Client(srv.url)
+    with pytest.raises(RPCError) as excinfo:
+        client.node_version()
+    assert excinfo.value.message == huge
+    assert len(str(excinfo.value)) < 300
+    assert "...<truncated>" in str(excinfo.value)
+    client.close()
+
+
+def test_rpc_error_null_message_renders_as_null(rpc_server) -> None:
+    """An explicit JSON null error message renders as ``null``, not "None"."""
+    # The raw splicer appends after "result":; the extra error object rides
+    # along as a sibling key (same splice trick as the id-mismatch test).
+    srv = rpc_server(raw='1,"error":{"code":-32600,"message":null}')
+    client = Client(srv.url)
+    with pytest.raises(RPCError, match=r"RPC error -32600: null"):
+        client.node_version()
     client.close()
 
 
@@ -115,7 +169,8 @@ def test_response_null_id_raises(rpc_server) -> None:
     """
     srv = rpc_server(raw='1,"id":null')
     client = JSONRPCClient(srv.url)
-    with pytest.raises(JSONRPCError, match="response id mismatch: expected 1, got None"):
+    # The null convention in messages is "null", never the Python "None".
+    with pytest.raises(JSONRPCError, match="response id mismatch: expected 1, got null"):
         client.call("node_version", {})
     client.close()
 
@@ -153,3 +208,65 @@ class TestCredentialSafetyGuard:
     def test_cleartext_http_without_username_allowed(self) -> None:
         client = JSONRPCClient("http://example.com")
         client.close()
+
+
+# ── hostile transport responses (decode barriers, redirect rejection) ────────
+
+
+def test_deeply_nested_json_body_raises_jsonrpc_error(rpc_server) -> None:
+    """A pathological (deeply nested) JSON body raises the documented
+    JSONRPCError contract, never a raw RecursionError from the decoder."""
+    deep_body = "[" * 100_000 + "]" * 100_000
+    srv = rpc_server(raw=deep_body)
+    client = JSONRPCClient(srv.url)
+    with pytest.raises(JSONRPCError, match="decode response") as excinfo:
+        client.call("node_version", {})
+    # The decoder's RecursionError is chained as the cause, not let loose.
+    assert isinstance(excinfo.value.__cause__, RecursionError)
+    client.close()
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308, 304])
+def test_rpc_redirect_rejected(redirect_server, status: int) -> None:
+    """Any 3xx answer is a hard error: the daemon endpoint is pinned and
+    must not move mid-session."""
+    srv = redirect_server(status=status, location="http://127.0.0.1:9/moved")
+    client = Client(srv.url)
+    with pytest.raises(JSONRPCError, match=f"http redirect rejected: {status}"):
+        client.node_version()
+    # Only the original POST hit the server; the redirect was not followed.
+    assert srv.capture.request_count == 1
+    client.close()
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        pytest.param("http://127.0.0.1:9/moved", id="cross-host"),
+    ],
+)
+def test_rpc_redirect_not_resent_to_location(rpc_server, redirect_server, location: str) -> None:
+    """The request is never re-sent to the Location target."""
+    target = rpc_server(result="pwned")
+    srv = redirect_server(status=307, location=location)
+    client = Client(srv.url)
+    with pytest.raises(JSONRPCError, match="http redirect rejected: 307"):
+        client.node_version()
+    assert srv.capture.request_count == 1
+    # The Location target (here: an attacker-controlled in-process server)
+    # must have received nothing.
+    assert target.capture.request_count == 0
+    client.close()
+
+
+def test_rpc_same_host_redirect_not_followed(rpc_server, redirect_server) -> None:
+    """A same-host Location is rejected too: the endpoint must not move,
+    even within the host the user configured."""
+    target = rpc_server(result="pwned")
+    srv = redirect_server(status=307, location=f"{target.url}/moved")
+    client = Client(srv.url)
+    with pytest.raises(JSONRPCError, match="http redirect rejected: 307"):
+        client.node_version()
+    assert srv.capture.request_count == 1
+    assert target.capture.request_count == 0
+    client.close()

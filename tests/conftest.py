@@ -387,6 +387,86 @@ def rest_server():
             handle.stop()
 
 
+# --- Redirect servers (transport hardening tests) ---------------------------
+
+
+def _make_redirect_handler(capture: Capture, status: int, location: str):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def _handle(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            raw_body = self.rfile.read(length) if length else b""
+            capture.record(
+                method=None,
+                params=None,
+                headers={str(k).lower(): str(v) for k, v in self.headers.items()},
+                path=self.path,
+                raw_body=raw_body,
+                request_id=None,
+                payload={},
+            )
+            self.send_response(status)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = _handle
+        do_POST = _handle
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass  # keep test output clean
+
+    return Handler
+
+
+def make_redirect_server(
+    status: int = 307, location: str = "http://127.0.0.1:9/moved"
+) -> ServerHandle:
+    """Start a server answering every request with a 3xx + Location header.
+
+    Used to pin that the clients reject redirects instead of following them.
+    Prefer the :func:`redirect_server` fixture so servers are always stopped.
+    """
+    capture = Capture()
+    httpd = ThreadingHTTPServer((_HOST, 0), _make_redirect_handler(capture, status, location))
+    thread = threading.Thread(
+        target=httpd.serve_forever,
+        daemon=True,
+        name="redirect-test-server",
+    )
+    thread.start()
+    return ServerHandle(httpd=httpd, capture=capture, thread=thread)
+
+
+@pytest.fixture
+def redirect_server():
+    """Factory fixture that starts/stops 3xx-redirect test servers.
+
+    Usage::
+
+        srv = redirect_server(status=307, location="http://127.0.0.1:9/moved")
+        client = Client(srv.url)
+        with pytest.raises(JSONRPCError, match="redirect rejected"):
+            client.node_version()
+        assert srv.capture.request_count == 1  # the original request only
+    """
+    handles: list[ServerHandle] = []
+
+    def _start(status: int = 307, location: str = "http://127.0.0.1:9/moved") -> ServerHandle:
+        handle = make_redirect_server(status, location)
+        handles.append(handle)
+        return handle
+
+    yield _start
+
+    for handle in handles:
+        # One failing shutdown must not abort the loop and leak the
+        # remaining servers' sockets/threads.
+        with contextlib.suppress(Exception):
+            handle.stop()
+
+
 # --- WASM client (fully offline) ----------------------------------------------
 
 

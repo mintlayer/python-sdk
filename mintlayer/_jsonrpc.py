@@ -12,8 +12,10 @@ go-sdk/wallet/client.go:
   ``trust_env`` behavior),
 * no per-call cancellation: timeouts are configured on the client
   (Go's per-call ``context`` has no direct requests equivalent),
-* the HTTP status code is never inspected — a JSON-RPC ``error`` object in the
-  body is the error contract,
+* redirects are never followed: the daemon endpoint is pinned by configuration
+  (credentials are sent to it), so a 3xx answer is a hard error;
+* otherwise the HTTP status code is not inspected — a JSON-RPC ``error`` object
+  in the body is the error contract,
 * JSON ``null`` results signal "not found" for pointer-returning methods.
 """
 
@@ -24,6 +26,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import requests
+
+from ._util import _short_repr
 
 __all__ = ["JSONRPCError", "RPCError", "JSONRPCClient"]
 
@@ -45,7 +49,10 @@ class RPCError(Exception):
     """JSON-RPC error returned by the daemon."""
 
     def __init__(self, code: int, message: str) -> None:
-        super().__init__(f"RPC error {code}: {message}")
+        # self.message keeps the daemon's message verbatim for callers that
+        # match on it; only the rendered exception text is capped, so a huge
+        # (or null) daemon message cannot flood the error.
+        super().__init__(f"RPC error {code}: {_short_repr(message)}")
         self.code = code
         self.message = message
 
@@ -120,13 +127,19 @@ class JSONRPCClient:
                 timeout=self.timeout,
                 auth=auth,
                 headers={"Content-Type": "application/json"},
+                allow_redirects=False,
             )
         except requests.RequestException as exc:
             raise JSONRPCError(f"http request: {exc}") from exc
+        if resp.is_redirect or 300 <= resp.status_code < 400:
+            # Silently following a 3xx would re-post authenticated JSON-RPC
+            # calls to whatever host the Location header names; the daemon
+            # endpoint is pinned deliberately and must not move mid-session.
+            raise JSONRPCError(f"http redirect rejected: {resp.status_code}")
         try:
             body = resp.json()
-        except ValueError as exc:
-            raise JSONRPCError(f"decode response: {exc}") from exc
+        except (ValueError, RecursionError, OverflowError) as exc:
+            raise JSONRPCError(f"decode response: {_short_repr(exc)}") from exc
         if not isinstance(body, dict):
             raise JSONRPCError("decode response: unexpected JSON-RPC response shape")
         # The daemon must echo the request id. JSON-RPC 2.0 reserves a null id
@@ -134,7 +147,9 @@ class JSONRPCClient:
         # or mismatched id cannot be attributed to this call — fail loudly.
         resp_id = body.get("id")
         if resp_id != request_id:
-            raise JSONRPCError(f"response id mismatch: expected {request_id}, got {resp_id!r}")
+            raise JSONRPCError(
+                f"response id mismatch: expected {request_id}, got {_short_repr(resp_id)}"
+            )
         error = body.get("error")
         if error is not None:
             if not isinstance(error, dict):
