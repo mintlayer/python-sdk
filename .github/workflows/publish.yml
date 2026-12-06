@@ -126,6 +126,10 @@ jobs:
           repository-url: https://test.pypi.org/legacy/
           password: ${{ secrets.TEST_PYPI_API_TOKEN }}
           attestations: false
+          # The build job already ran the current twine against these files
+          # (hatchling emits Metadata-Version 2.5, newer than the twine bundled
+          # inside this action — its internal check would false-reject).
+          verify-metadata: false
 
   publish-pypi:
     name: Publish to PyPI
@@ -194,3 +198,4 @@ jobs:
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}
           attestations: false
+          verify-metadata: false
