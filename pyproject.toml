@@ -23,6 +23,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries",
 ]
 dependencies = [
+    "certifi>=2026.11.20",
     "requests>=2.32.4",
     "wasmtime>=25.0",
 ]
